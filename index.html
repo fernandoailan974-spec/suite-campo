@@ -776,6 +776,13 @@ window.GRUPOS_ORDEN = ["Concentrados energéticos", "Concentrados proteicos", "F
   // se calibra para que con los moduladores por defecto (factor 0,874) la ADPV quede en la realidad NOA
   // de novillos (factor 0,686): 0,686 / 0,874 ≈ 0,78. Ajustable cuando haya datos de campo.
   var COEF_TR = 0.78;
+  // adaptación post-destete de terneros: rampa lineal de consumo desde f0 (fracción del consumo máximo) hasta 100 % en n días.
+  // Hutcheson y Cole 1986: recién llegados sanos 1,55 % PV en días 1-7, enfermos 0,90 %. Cole 1996: ~1,5 % PV las dos primeras semanas.
+  var ADAPT = {
+    buena: { n: 15, f0: 0.55, txt: 'Buena (15 días, arranca al 55 %)' },
+    problemas: { n: 21, f0: 0.33, txt: 'Con problemas (21 días, arranca al 33 %)' },
+    no: { n: 0, f0: 1, txt: 'Sin adaptación (ya viene comiendo)' }
+  };
   // consumo NRC 1996 / NASEM 2016 para terneros (kg MS/día), corregido por energía de la dieta:
   // el NRC subestima el consumo de terneros con dietas de más de 64 % TND y lo sobrestima por debajo
   // (Wiseman et al. 2022, UNL: 82 % TND observado 2,73 % PV vs 2,33 % predicho; 52 % TND 2,18 vs 2,41).
@@ -807,7 +814,7 @@ window.GRUPOS_ORDEN = ["Concentrados energéticos", "Concentrados proteicos", "F
     r.H23 = f('score', e.score, 1);
     r.H24 = f('raza', e.raza, 0.077);
     r.H28 = f('calidad', e.calidad, 1);
-    r.H29 = e.fuente === 'balanza' ? f('madurez', e.madurez, 1) : 1;
+    r.H29 = e.fuente === 'balanza' && e.cat !== 'TR' ? f('madurez', e.madurez, 1) : 1;   // terneros: siempre magros
 
     var em = e.em;
     r.ENm = 1.37 * em - 0.138 * Math.pow(em, 2) + 0.0105 * Math.pow(em, 3) - 1.12;   // D41
@@ -855,6 +862,26 @@ window.GRUPOS_ORDEN = ["Concentrados energéticos", "Concentrados proteicos", "F
     else { r.factorRef = REF_NOA[e.cat] || REF_NOA.NV; r.refTexto = 'base NOA ' + e.cat + ' (promedio oct-mar)'; r.refFuente = 'noa'; }
 
     r.adpv = r.adpvNRC * r.factor;                                    // D61
+    // ternero: adaptación post-destete, día por día (consumo en rampa; el mantenimiento se cubre primero)
+    r.adapt = null;
+    var ad = e.cat === 'TR' ? ADAPT[e.adapt || 'buena'] : null;
+    if (ad && ad.n > 0 && e.dias > 0 && r.ENm > 0) {
+      var w = e.pesoIng, cT = 0, gT = 0, cA = 0, gA = 0, nA = Math.min(ad.n, Math.round(e.dias));
+      for (var t = 0; t < Math.round(e.dias); t++) {
+        var fr = t < ad.n ? ad.f0 + (1 - ad.f0) * t / ad.n : 1;
+        var c = consumoTernero(w, r.ENm, em) * fr;
+        var g = adpvDe(c, w) * r.factor;
+        w += g; cT += c; gT += g;
+        if (t < nA) { cA += c; gA += g; }
+      }
+      var nd = Math.round(e.dias), nP = nd - nA;
+      r.adapt = { tipo: e.adapt || 'buena', n: nA, f0: ad.f0, gmdA: gA / nA, consA: cA / nA,
+        gmdPost: nP > 0 ? (gT - gA) / nP : NaN, consPost: nP > 0 ? (cT - cA) / nP : NaN, gmdSin: r.adpv };
+      r.adpv = gT / nd;
+      r.consumo = cT / nd;
+      r.pesoMedio = e.pesoIng + r.adpv * nd / 2;
+      r.adpvNRC = r.factor ? r.adpv / r.factor : r.adpvNRC;
+    }
     r.conversion = r.adpv === 0 ? 0 : r.consumo / r.adpv;             // D62
     r.consumoPV = r.consumo / r.pesoMedio * 100;                      // D63
     r.ganancia = r.adpv * e.dias;                                     // D64
@@ -868,6 +895,7 @@ window.GRUPOS_ORDEN = ["Concentrados energéticos", "Concentrados proteicos", "F
     var med = e.cat === 'NV' ? 0.97 : 0.91, d = [];
     if (e.cat === 'TR') {
       d.push(['info', '→', 'Ternero: consumo con la ecuación NRC para terneros (' + (r.consumoPV).toFixed(2).replace('.', ',') + ' % del PV medio). ADPV con coeficiente de terneros ×' + String(COEF_TR).replace('.', ',') + ' calibrado contra la realidad NOA de novillos']);
+      if (r.adapt) d.push([r.adapt.tipo === 'problemas' ? 'warn' : 'info', r.adapt.tipo === 'problemas' ? '⚠' : '→', 'Adaptación post-destete: GMD ' + r.adapt.gmdA.toFixed(2).replace('.', ',') + ' kg/día los primeros ' + r.adapt.n + ' días' + (isFinite(r.adapt.gmdPost) ? ' y ' + r.adapt.gmdPost.toFixed(2).replace('.', ',') + ' después' : '') + '. Sin adaptación el ciclo daría ' + r.adapt.gmdSin.toFixed(2).replace('.', ',')]);
       if (e.pesoIng < 100) d.push(['warn', '⚠', 'Ingreso por debajo de 100 kg: el NRC es poco preciso con rumen en desarrollo. Para destete precoz cruzalo con el Simulador Destete Precoz']);
       if (r.consumo > 0 && r.adpv > 0 && r.consumo / r.adpv < 4) d.push(['warn', '⚠', 'Conversión menor a 4: revisá la EM de la dieta o el factor base']);
     }
@@ -894,7 +922,8 @@ window.GRUPOS_ORDEN = ["Concentrados energéticos", "Concentrados proteicos", "F
     if (e.calidad === 'Baja') d.push(['warn', '⚠', 'Calidad operativa BAJA - revisar mezcla, lectura comedero y entrenamiento del personal']);
     else if (e.calidad === 'Alta') d.push(['ok', '✓', 'Calidad operativa ALTA - sin penalización']);
     else d.push(['info', '→', 'Calidad operativa MEDIA - oportunidad de mejora con capacitación']);
-    if (e.fuente === 'balanza') d.push(['info', '📏', 'Fuente: BALANZA. Modulador de madurez ACTIVO: el animal pierde ADPV aparente al final del ciclo.']);
+    if (e.cat === 'TR') {}
+    else if (e.fuente === 'balanza') d.push(['info', '📏', 'Fuente: BALANZA. Modulador de madurez ACTIVO: el animal pierde ADPV aparente al final del ciclo.']);
     else d.push(['info', '⚖', 'Fuente: CARCASA. Modulador de madurez DESACTIVADO: la transferencia a res compensa la pérdida de balanza.']);
     r.diagnostico = d;
     return r;
@@ -965,7 +994,7 @@ window.GRUPOS_ORDEN = ["Concentrados energéticos", "Concentrados proteicos", "F
     return { filas: filas, fObsProm: fObsProm, factorActual: pred.fBase, sugerido: sugerido, porOrigen: porOrigen };
   }
 
-  var api = { CATS: CATS, COEF_TR: COEF_TR, consumoTernero: consumoTernero, ajusteConsumoTernero: ajusteConsumoTernero, TABLAS: TABLAS, DIETAS: DIETAS, HISTORICO: HISTORICO, REF_NOA: REF_NOA, BIOTIPO: BIOTIPO, nivelAnimal: nivelAnimal, predecir: predecir, calcTHI: calcTHI, calcBarro: calcBarro, validar: validar, thi: thi };
+  var api = { CATS: CATS, COEF_TR: COEF_TR, ADAPT: ADAPT, consumoTernero: consumoTernero, ajusteConsumoTernero: ajusteConsumoTernero, TABLAS: TABLAS, DIETAS: DIETAS, HISTORICO: HISTORICO, REF_NOA: REF_NOA, BIOTIPO: BIOTIPO, nivelAnimal: nivelAnimal, predecir: predecir, calcTHI: calcTHI, calcBarro: calcBarro, validar: validar, thi: thi };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.MotorKPI = api;
 })(this);
@@ -2719,6 +2748,7 @@ window.PROMPT_TEXTOS = (function(){
       '<p class="sub" style="margin:0 0 10px">Predictor NRC 2016 calibrado con la base NOA. Cambiá los moduladores y la proyección se mueve sola; el plan de compras y el resultado económico del lote la toman de acá.</p>' +
       '<div class="tiles">' + tile('k-adpv', 'ADPV ajustado', 'costo') + tile('k-conv', 'Conversión MS') + tile('k-pf', 'Peso final vivo') + tile('k-res', 'Peso de res') + '</div>' +
       '<div class="tiles sec">' + tile('k-cons', 'Consumo MS') + tile('k-gan', 'Ganancia total') + tile('k-mst', 'MS total consumida') + tile('k-fac', 'Factor final') + '</div>' +
+      '<div id="k-adapt"></div>' +
       '<div id="k-diag" class="diag-lista"></div>' +
       '<div class="kpi-cols">' +
       '<section class="card"><h2>Modelo y referencia</h2>' +
@@ -2740,6 +2770,8 @@ window.PROMPT_TEXTOS = (function(){
       campoSel('origen', 'Origen del animal', opsTabla('origen'), e.origen) +
       (e.modelo === 'excel' ? campoSel('verano', 'Verano previo (ene-mar)', opsTabla('verano'), e.verano) : '') +
       campoSel('score', 'Score corporal de ingreso', opsTabla('score'), e.score) +
+      (e.cat === 'TR' ? '<div class="campo"><span class="lbl">Adaptación post-destete</span>' + seg('adapt', [['buena', 'Buena'], ['problemas', 'Con problemas'], ['no', 'Sin adaptación']], e.adapt || 'buena') +
+        '<small class="ayuda">Buena: 15 días, arranca comiendo el 55 % del máximo (≈1,5 % PV). Con problemas: 21 días, arranca al 33 % (≈0,9 % PV). Sin adaptación: ya viene comiendo.</small></div>' : '') +
       campoSel('raza', 'Composición racial', Object.keys(K.TABLAS.raza).map(function (k) { return [k, k + ' · ENm ' + num(K.TABLAS.raza[k], 3)]; }), e.raza, 'Cambia el coeficiente de mantenimiento dentro del cálculo NRC') +
       '</section>' +
       '<section class="card"><h2>Moduladores operativos</h2>' +
@@ -2810,9 +2842,9 @@ window.PROMPT_TEXTOS = (function(){
       else el.innerHTML = '<div class="aviso info" style="margin-bottom:10px"><span>El lote no tiene ración: la proyección usa estos valores. Elegí la ración arriba, en los datos del lote.</span></div>';
     }
     function pintarMadurez() {
-      var act = e.fuente === 'balanza';
+      var act = e.fuente === 'balanza' && e.cat !== 'TR';
       $('#k-madurez').innerHTML = campoSel('madurez', 'Madurez / fase del ciclo', opsTabla('madurez'), e.madurez,
-        act ? 'Activo: la fuente del peso final es balanza' : 'Inactivo: con carcasa/rinde la transferencia a res ya compensa', act ? '' : ' disabled');
+        e.cat === 'TR' ? 'Inactivo: el ternero todavía está en fase magra' : act ? 'Activo: la fuente del peso final es balanza' : 'Inactivo: con carcasa/rinde la transferencia a res ya compensa', act ? '' : ' disabled');
     }
   }
 
@@ -2849,6 +2881,12 @@ window.PROMPT_TEXTOS = (function(){
       (r.refFuente === 'noa' ? ' Con 3 tropas faenadas o más de esta categoría en <a href="#/lotes/validacion">Validación post-faena</a>, la referencia pasa a ser la del establecimiento.' : '') +
       (r.refFuente === 'est' ? ' <a href="#/lotes/validacion">Ver tropas</a>' : '') + '</div>';
     var dg = $('#k-diag'); if (dg) dg.innerHTML = callouts(r.diagnostico);
+    var ka = $('#k-adapt');
+    if (ka) ka.innerHTML = r.adapt ? '<div class="tiles sec">' +
+      '<div class="tile"><div class="lab">GMD en adaptación</div><div class="val">' + num(r.adapt.gmdA, 2) + '</div><div class="uni">kg/día · primeros ' + r.adapt.n + ' días · consumo ' + num(r.adapt.consA, 1) + ' kg MS</div></div>' +
+      '<div class="tile"><div class="lab">GMD post-adaptación</div><div class="val">' + (isFinite(r.adapt.gmdPost) ? num(r.adapt.gmdPost, 2) : '–') + '</div><div class="uni">kg/día · consumo ' + (isFinite(r.adapt.consPost) ? num(r.adapt.consPost, 1) + ' kg MS' : '–') + '</div></div>' +
+      '<div class="tile"><div class="lab">Costo de la adaptación</div><div class="val">' + num((r.adapt.gmdSin - r.adpv) * e.dias, 1) + '</div><div class="uni">kg menos por cabeza en el ciclo</div></div>' +
+      '</div>' : '';
     // flechas de la dieta (= ↑ ↓ como en el Excel)
     var dft = K.DIETAS[e.dieta];
     ['ms', 'pb', 'em', 'fdn', 'almidon'].forEach(function (p) {
@@ -2873,7 +2911,7 @@ window.PROMPT_TEXTOS = (function(){
     var nrc = $('#k-nrc');
     if (nrc) nrc.innerHTML = '<table><tbody>' + [
       ['ENm de la dieta (Mcal/kg MS)', num(r.ENm, 4)], ['ENg de la dieta (Mcal/kg MS)', num(r.ENg, 4)],
-      ['Ecuación de consumo', r.ecConsumo], ['Consumo MS estimado (kg/día)', num(r.consumo, 4)], ['Peso medio estimado (kg)', num(r.pesoMedio, 2)],
+      ['Ecuación de consumo', r.ecConsumo + (r.adapt ? ' · promedio del ciclo con adaptación' : '')], ['Consumo MS estimado (kg/día)', num(r.consumo, 4)], ['Peso medio estimado (kg)', num(r.pesoMedio, 2)],
       ['Coeficiente ENm racial', num(r.H24, 3)]].concat(e.cat === 'TR' ? [['Coeficiente terneros sobre ADPV NRC', '×' + num(K.COEF_TR, 2)]] : []).concat([ ['ADPV teórico NRC (kg/día)', num(r.adpvNRC, 4)]
     ]).map(function (x) { return '<tr><td>' + x[0] + '</td><td class="num">' + x[1] + '</td></tr>'; }).join('') + '</tbody></table>';
     var rm = $('#k-resumen');
@@ -3027,6 +3065,7 @@ window.PROMPT_TEXTOS = (function(){
         ['3', 'Energía para ganancia: consumo menos mantenimiento con coeficiente ENm racial (0,055 a 0,084) sobre PV^0,75.'],
         ['4', 'ADPV teórico NRC, con ajuste ×0,92 en vaquillonas y ×0,78 en terneros (calibrado para que con los moduladores por defecto dé la realidad NOA).'],
         ['5', 'Factor final = base × calor × barro × origen × antecedente × operativo.'],
+        ['4b', 'Terneros: adaptación post-destete calculada día por día. El consumo sube en rampa desde el 55 % (buena, 15 días) o el 33 % (con problemas, 21 días) hasta el máximo. Base: Hutcheson y Cole 1986 (1,55 % PV sanos y 0,90 % enfermos en la primera semana) y Cole 1996. El coeficiente ×0,78 viene de novillos, que ya traen su propia adaptación: puede haber una superposición estimada en 2 a 3 % de la GMD.'],
         ['6', 'ADPV ajustado = ADPV teórico × factor final. De ahí salen conversión, % PV, peso final, peso de res y MS total.']]
         .map(function (x) { return '<tr><td style="width:40px"><b>' + x[0] + '</b></td><td>' + x[1] + '</td></tr>'; }).join('') + '</tbody></table></div></section>' +
       '<section class="card"><h2>Base científica</h2><div class="tabla-wrap"><table><tbody>' +
