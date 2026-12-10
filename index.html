@@ -772,6 +772,10 @@ window.GRUPOS_ORDEN = ["Concentrados energéticos", "Concentrados proteicos", "F
   // medianas reales de la base de calibración (Excel H61:H63)
   var REF = { NV: { adpv: 0.97, conv: 9.16, cpv: 2.33 }, VQ: { adpv: 0.91, conv: 9.36, cpv: 2.41 } };
   var CATS = { NV: 'Novillo', VQ: 'Vaquillona', TR: 'Ternero' };
+  // coeficiente de terneros sobre la ADPV NRC (como el ×0,92 de vaquillonas). Sin base de terneros NOA:
+  // se calibra para que con los moduladores por defecto (factor 0,874) la ADPV quede en la realidad NOA
+  // de novillos (factor 0,686): 0,686 / 0,874 ≈ 0,78. Ajustable cuando haya datos de campo.
+  var COEF_TR = 0.78;
   // consumo NRC 1996 / NASEM 2016 para terneros (kg MS/día), corregido por energía de la dieta:
   // el NRC subestima el consumo de terneros con dietas de más de 64 % TND y lo sobrestima por debajo
   // (Wiseman et al. 2022, UNL: 82 % TND observado 2,73 % PV vs 2,33 % predicho; 52 % TND 2,18 vs 2,41).
@@ -812,7 +816,7 @@ window.GRUPOS_ORDEN = ["Concentrados energéticos", "Concentrados proteicos", "F
       if (r.ENm === 0) return 0;
       var pm75 = Math.pow(pm, 0.75);
       var base = (Math.max(cons - r.H24 * pm75 / r.ENm, 0) * r.ENg) / (0.0635 * pm75);
-      var a = Math.pow(base, 1 / 1.097) * (e.cat === 'VQ' ? 0.92 : 1);
+      var a = Math.pow(base, 1 / 1.097) * (e.cat === 'VQ' ? 0.92 : e.cat === 'TR' ? COEF_TR : 1);
       return isFinite(a) ? a : 0;                                                     // IFERROR → 0
     }
     var fac = e.factorBase * r.H15 * r.H16 * r.H21 * (r.H22 * r.H23) * (r.H28 * r.H29);
@@ -847,7 +851,7 @@ window.GRUPOS_ORDEN = ["Concentrados energéticos", "Concentrados proteicos", "F
     // referencia contra la que se compara el factor
     if (excel) { r.factorRef = r.factorHist; r.refTexto = 'histórico ' + e.mes + ' ' + e.cat; r.refFuente = 'mes'; }
     else if (isFinite(e.refFactor) && e.refFactor > 0) { r.factorRef = e.refFactor; r.refTexto = (e.refN || '') + ' tropas faenadas del establecimiento'; r.refFuente = 'est'; }
-    else if (e.cat === 'TR') { r.factorRef = REF_NOA.NV; r.refTexto = 'base NOA de novillos (provisoria: no hay base de terneros)'; r.refFuente = 'noa'; }
+    else if (e.cat === 'TR') { r.factorRef = REF_NOA.NV / COEF_TR; r.refTexto = 'base NOA de novillos llevada a terneros (coeficiente ×' + String(COEF_TR).replace('.', ',') + ')'; r.refFuente = 'noa'; }
     else { r.factorRef = REF_NOA[e.cat] || REF_NOA.NV; r.refTexto = 'base NOA ' + e.cat + ' (promedio oct-mar)'; r.refFuente = 'noa'; }
 
     r.adpv = r.adpvNRC * r.factor;                                    // D61
@@ -863,7 +867,7 @@ window.GRUPOS_ORDEN = ["Concentrados energéticos", "Concentrados proteicos", "F
     // Diagnóstico (B70:B75)
     var med = e.cat === 'NV' ? 0.97 : 0.91, d = [];
     if (e.cat === 'TR') {
-      d.push(['info', '→', 'Ternero: consumo con la ecuación NRC para terneros (' + (r.consumoPV).toFixed(2).replace('.', ',') + ' % del PV medio). Sin base NOA de terneros todavía: ADPV sin comparar contra mediana real']);
+      d.push(['info', '→', 'Ternero: consumo con la ecuación NRC para terneros (' + (r.consumoPV).toFixed(2).replace('.', ',') + ' % del PV medio). ADPV con coeficiente de terneros ×' + String(COEF_TR).replace('.', ',') + ' calibrado contra la realidad NOA de novillos']);
       if (e.pesoIng < 100) d.push(['warn', '⚠', 'Ingreso por debajo de 100 kg: el NRC es poco preciso con rumen en desarrollo. Para destete precoz cruzalo con el Simulador Destete Precoz']);
       if (r.consumo > 0 && r.adpv > 0 && r.consumo / r.adpv < 4) d.push(['warn', '⚠', 'Conversión menor a 4: revisá la EM de la dieta o el factor base']);
     }
@@ -961,7 +965,7 @@ window.GRUPOS_ORDEN = ["Concentrados energéticos", "Concentrados proteicos", "F
     return { filas: filas, fObsProm: fObsProm, factorActual: pred.fBase, sugerido: sugerido, porOrigen: porOrigen };
   }
 
-  var api = { CATS: CATS, consumoTernero: consumoTernero, ajusteConsumoTernero: ajusteConsumoTernero, TABLAS: TABLAS, DIETAS: DIETAS, HISTORICO: HISTORICO, REF_NOA: REF_NOA, BIOTIPO: BIOTIPO, nivelAnimal: nivelAnimal, predecir: predecir, calcTHI: calcTHI, calcBarro: calcBarro, validar: validar, thi: thi };
+  var api = { CATS: CATS, COEF_TR: COEF_TR, consumoTernero: consumoTernero, ajusteConsumoTernero: ajusteConsumoTernero, TABLAS: TABLAS, DIETAS: DIETAS, HISTORICO: HISTORICO, REF_NOA: REF_NOA, BIOTIPO: BIOTIPO, nivelAnimal: nivelAnimal, predecir: predecir, calcTHI: calcTHI, calcBarro: calcBarro, validar: validar, thi: thi };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.MotorKPI = api;
 })(this);
@@ -2830,7 +2834,7 @@ window.PROMPT_TEXTOS = (function(){
     var e = L.kpi, r = K.predecir(e);
     if (S.alCambiarLote) S.alCambiarLote();
     var cat = e.cat;
-    setT('k-adpv', num(r.adpv, 3), 'kg/día' + (r.ref ? ' · mediana real ' + num(r.ref.adpv, 2) : ' · sin base de terneros'));
+    setT('k-adpv', num(r.adpv, 3), 'kg/día' + (r.ref ? ' · mediana real ' + num(r.ref.adpv, 2) : ' · coef. terneros ×' + num(K.COEF_TR, 2)));
     setT('k-conv', num(r.conversion, 2), 'kg MS / kg ganancia' + (r.ref ? ' · mediana ' + num(r.ref.conv, 2) : ''));
     setT('k-pf', num(r.pesoFinal, 1), 'kg · ' + (e.fuente === 'balanza' ? 'embarque proyectado' : 'peso vivo verdadero'));
     setT('k-res', num(r.pesoRes, 1), 'kg/cab · rinde ' + num(r.rinde * 100, 1) + ' %' + (cat === 'TR' ? ' (si sale a faena)' : ''));
@@ -2870,8 +2874,8 @@ window.PROMPT_TEXTOS = (function(){
     if (nrc) nrc.innerHTML = '<table><tbody>' + [
       ['ENm de la dieta (Mcal/kg MS)', num(r.ENm, 4)], ['ENg de la dieta (Mcal/kg MS)', num(r.ENg, 4)],
       ['Ecuación de consumo', r.ecConsumo], ['Consumo MS estimado (kg/día)', num(r.consumo, 4)], ['Peso medio estimado (kg)', num(r.pesoMedio, 2)],
-      ['Coeficiente ENm racial', num(r.H24, 3)], ['ADPV teórico NRC puro (kg/día)', num(r.adpvNRC, 4)]
-    ].map(function (x) { return '<tr><td>' + x[0] + '</td><td class="num">' + x[1] + '</td></tr>'; }).join('') + '</tbody></table>';
+      ['Coeficiente ENm racial', num(r.H24, 3)]].concat(e.cat === 'TR' ? [['Coeficiente terneros sobre ADPV NRC', '×' + num(K.COEF_TR, 2)]] : []).concat([ ['ADPV teórico NRC (kg/día)', num(r.adpvNRC, 4)]
+    ]).map(function (x) { return '<tr><td>' + x[0] + '</td><td class="num">' + x[1] + '</td></tr>'; }).join('') + '</tbody></table>';
     var rm = $('#k-resumen');
     if (rm) rm.innerHTML = '<span><small>ADPV</small><b>' + num(r.adpv, 3) + '</b></span><span><small>Conv.</small><b>' + num(r.conversion, 2) + '</b></span><span><small>PF</small><b>' + num(r.pesoFinal, 0) + ' kg</b></span><span><small>Factor</small><b>' + num(r.factor, 3) + '</b></span>';
   }
@@ -3021,7 +3025,7 @@ window.PROMPT_TEXTOS = (function(){
       [['1', 'EM de la dieta → ENm y ENg con las ecuaciones polinómicas NRC 2016.'],
         ['2', 'Consumo de MS según categoría: NV 2,33 % / VQ 2,41 % del peso medio. Ternero: ecuación NRC 1996 / NASEM 2016 para terneros (sube el % PV cuanto más liviano es el animal), corregida por energía porque el NRC subestima el consumo de terneros con dietas de alta energía (Wiseman et al. 2022). Con EM 2,68 el ajuste es ×1,09; con EM 2,9, ×1,15.'],
         ['3', 'Energía para ganancia: consumo menos mantenimiento con coeficiente ENm racial (0,055 a 0,084) sobre PV^0,75.'],
-        ['4', 'ADPV teórico NRC, con ajuste ×0,92 en vaquillonas.'],
+        ['4', 'ADPV teórico NRC, con ajuste ×0,92 en vaquillonas y ×0,78 en terneros (calibrado para que con los moduladores por defecto dé la realidad NOA).'],
         ['5', 'Factor final = base × calor × barro × origen × antecedente × operativo.'],
         ['6', 'ADPV ajustado = ADPV teórico × factor final. De ahí salen conversión, % PV, peso final, peso de res y MS total.']]
         .map(function (x) { return '<tr><td style="width:40px"><b>' + x[0] + '</b></td><td>' + x[1] + '</td></tr>'; }).join('') + '</tbody></table></div></section>' +
